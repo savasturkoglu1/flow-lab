@@ -1,0 +1,177 @@
+/// Akış Laboratuvarı simulation kernel.
+///
+/// Buffer layout (SoA, 4 sections of `n` f32): [xs | ys | vxs | vys].
+/// The same algorithm is mirrored scalar-for-scalar in `web/sim.js` for the JS baseline.
+namespace sim
+
+const VORTICES: u64 = 6
+// [0.09, -0.075, 0.08, -0.085, 0.07, -0.08] (alternating swirl directions).
+const VS0: f32 = 0.09
+const VS1: f32 = -0.075
+const VS2: f32 = 0.08
+const VS3: f32 = -0.085
+const VS4: f32 = 0.07
+const VS5: f32 = -0.08
+const SOFT: f32 = 0.0008
+const PULL: f32 = 0.1
+const MAX_V: f32 = 0.9
+const MOUSE_S: f32 = 0.14
+const DAMP_K: f32 = 0.8
+
+priv fn next_seed(x: u64) -> u64 {
+    let a = x ^ (x << 13u64)
+    let b = a ^ (a >> 7u64)
+    b ^ (b << 17u64)
+}
+
+priv fn vortex_strength(j: u64) -> f32 {
+    if j == 0u64 { VS0 }
+    else if j == 1u64 { VS1 }
+    else if j == 2u64 { VS2 }
+    else if j == 3u64 { VS3 }
+    else if j == 4u64 { VS4 }
+    else { VS5 }
+}
+
+/// Initializes `buf` ([xs | ys | vxs | vys], length 4*n) from `seed`.
+@export("sim_init")
+pub fn sim_init(mut buf: [f32], n: u32, seed: u64) {
+    let n64 = n.to_u64()
+    let st: u64 = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed }
+    for i in 0..n64 {
+        st = next_seed(st)
+        let x = ((st >> 24u64) & 0xFF_FFFFu64).to_f32() / 16777216.0
+        st = next_seed(st)
+        let y = ((st >> 24u64) & 0xFF_FFFFu64).to_f32() / 16777216.0
+        buf[i] = x
+        buf[n64 + i] = y
+        buf[2u64 * n64 + i] = 0.0
+        buf[3u64 * n64 + i] = 0.0
+    }
+}
+
+/// Advances every particle by `dt` seconds. Four particles per iteration use `f32x4` SIMD lanes.
+@export("sim_step")
+pub fn sim_step(mut buf: [f32], n: u32, dt: f32, t: f32, mx: f32, my: f32, mouse: u32) {
+    let n64 = n.to_u64()
+    let xs_at: u64 = 0u64
+    let ys_at: u64 = n64
+    let vxs_at: u64 = 2u64 * n64
+    let vys_at: u64 = 3u64 * n64
+
+    // Moving vortex centers: precomputed once per step.
+    let ax: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let ay: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for j in 0..6u64 {
+        let jf = j.to_f32()
+        ax[j] = 0.5 + 0.33 * std.f32.sin(t * 0.31 + jf * 1.13)
+        ay[j] = 0.5 + 0.33 * std.f32.cos(t * 0.27 + jf * 1.71)
+    }
+
+    let zerov = std.simd.f32x4.splat(0.0)
+    let onev = std.simd.f32x4.splat(1.0)
+    let softv = std.simd.f32x4.splat(SOFT)
+    let pullv = std.simd.f32x4.splat(PULL)
+    let maxv = std.simd.f32x4.splat(MAX_V)
+    let max2v = std.simd.f32x4.splat(MAX_V * MAX_V)
+    let dtv = std.simd.f32x4.splat(dt)
+    let dampv = std.simd.f32x4.splat(1.0 - DAMP_K * dt)
+    let mxs = std.simd.f32x4.splat(mx)
+    let mys = std.simd.f32x4.splat(my)
+    let mouse_w = std.simd.f32x4.splat(MOUSE_S)
+
+    let groups = n64 / 4u64
+    for g in 0..groups {
+        let i = g * 4u64
+        let xv = std.simd.f32x4.load_slice(buf, xs_at + i)
+        let yv = std.simd.f32x4.load_slice(buf, ys_at + i)
+        let vxv = std.simd.f32x4.load_slice(buf, vxs_at + i)
+        let vyv = std.simd.f32x4.load_slice(buf, vys_at + i)
+        let fxv = zerov
+        let fyv = zerov
+        for j in 0..6u64 {
+            let axv = std.simd.f32x4.splat(ax[j])
+            let ayv = std.simd.f32x4.splat(ay[j])
+            let dx = axv - xv
+            let dy = ayv - yv
+            let d2 = dx * dx + dy * dy + softv
+            let w = std.simd.f32x4.splat(vortex_strength(j)) / d2
+            fxv = fxv + (dx * pullv - dy) * w
+            fyv = fyv + (dy * pullv + dx) * w
+        }
+        if mouse != 0u32 {
+            let mdx = mxs - xv
+            let mdy = mys - yv
+            let md2 = mdx * mdx + mdy * mdy + softv
+            let mw = mouse_w / md2
+            fxv = fxv + (mdx * pullv - mdy) * mw
+            fyv = fyv + (mdy * pullv + mdx) * mw
+        }
+        let nvx0 = (vxv + fxv * dtv) * dampv
+        let nvy0 = (vyv + fyv * dtv) * dampv
+        let sp2 = nvx0 * nvx0 + nvy0 * nvy0
+        let over = sp2 > max2v
+        let scale = std.simd.f32x4.select(over, maxv / std.simd.f32x4.sqrt(sp2), onev)
+        let nvx = nvx0 * scale
+        let nvy = nvy0 * scale
+        let nx0 = xv + nvx * dtv
+        let ny0 = yv + nvy * dtv
+        let nx1 = std.simd.f32x4.select(nx0 < zerov, nx0 + onev, nx0)
+        let nx = std.simd.f32x4.select(nx1 >= onev, nx1 - onev, nx1)
+        let ny1 = std.simd.f32x4.select(ny0 < zerov, ny0 + onev, ny0)
+        let ny = std.simd.f32x4.select(ny1 >= onev, ny1 - onev, ny1)
+        std.simd.f32x4.store_slice(nx, mut buf, xs_at + i)
+        std.simd.f32x4.store_slice(ny, mut buf, ys_at + i)
+        std.simd.f32x4.store_slice(nvx, mut buf, vxs_at + i)
+        std.simd.f32x4.store_slice(nvy, mut buf, vys_at + i)
+    }
+
+    // Tail (n not a multiple of 4): scalar mirror of the same math.
+    let damp = 1.0 - DAMP_K * dt
+    for i in groups * 4u64 .. n64 {
+        let x = buf[xs_at + i]
+        let y = buf[ys_at + i]
+        let vx = buf[vxs_at + i]
+        let vy = buf[vys_at + i]
+        let fx: f32 = 0.0
+        let fy: f32 = 0.0
+        for j in 0..6u64 {
+            let dx = ax[j] - x
+            let dy = ay[j] - y
+            let d2 = dx * dx + dy * dy + SOFT
+            let w = vortex_strength(j) / d2
+            fx = fx + (dx * PULL - dy) * w
+            fy = fy + (dy * PULL + dx) * w
+        }
+        if mouse != 0u32 {
+            let dx = mx - x
+            let dy = my - y
+            let d2 = dx * dx + dy * dy + SOFT
+            let w = MOUSE_S / d2
+            fx = fx + (dx * PULL - dy) * w
+            fy = fy + (dy * PULL + dx) * w
+        }
+        let nvx0 = (vx + fx * dt) * damp
+        let nvy0 = (vy + fy * dt) * damp
+        let sp2 = nvx0 * nvx0 + nvy0 * nvy0
+        let nvx = if sp2 > MAX_V * MAX_V { nvx0 * (MAX_V / std.f32.sqrt(sp2)) } else { nvx0 }
+        let nvy = if sp2 > MAX_V * MAX_V { nvy0 * (MAX_V / std.f32.sqrt(sp2)) } else { nvy0 }
+        let nx0 = x + nvx * dt
+        let ny0 = y + nvy * dt
+        buf[xs_at + i] = if nx0 < 0.0 { nx0 + 1.0 } else if nx0 >= 1.0 { nx0 - 1.0 } else { nx0 }
+        buf[ys_at + i] = if ny0 < 0.0 { ny0 + 1.0 } else if ny0 >= 1.0 { ny0 - 1.0 } else { ny0 }
+        buf[vxs_at + i] = nvx
+        buf[vys_at + i] = nvy
+    }
+}
+
+/// Keep-alive anchor so the cdylib retains every export.
+@export("sim_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x464C4F57u32 {
+        let one: [f32; 4] = [0.5, 0.5, 0.0, 0.0]
+        sim_init(mut one, 1u32, 1u64)
+        sim_step(mut one, 1u32, 0.016, 0.0, 0.5, 0.5, 0u32)
+    }
+    0x464C4F57u32
+}

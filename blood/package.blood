@@ -1,0 +1,9 @@
+/// `flow-sim`: the Blood Wasm simulation kernel for Flow Lab. Zero host imports.
+Package {
+    name: "flow-sim"
+    src: "."
+    entry: "sim.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["sim_*"] }
+}

@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Akış Laboratuvarı · Blood + WebAssembly</title>
+<meta name="description" content="Blood Wasm SIMD ile 300.000 parçacığa kadar akış alanı simülasyonu; aynı sayfada JavaScript tabanı ve WebGL2 çizimi.">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070709;
+    --panel: #101014;
+    --line: #1d1d24;
+    --line-2: #292932;
+    --text: #f2efec;
+    --muted: #98958f;
+    --crimson: #ff4d3d;
+    --amber: #ffb454;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  [hidden] { display: none !important; }
+  body {
+    min-height: 100svh;
+    background:
+      radial-gradient(1100px 520px at 50% -12%, rgba(255, 77, 61, 0.13), transparent 62%),
+      radial-gradient(800px 420px at 100% 0%, rgba(255, 180, 84, 0.055), transparent 60%),
+      var(--bg);
+    color: var(--text);
+    font: 14px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font-family: inherit; }
+  button:focus-visible { outline: 2px solid #ffb454; outline-offset: 2px; }
+
+  .page { width: min(1120px, 100% - 40px); margin: 0 auto; padding: 24px 0 18px; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .mark {
+    width: 38px; height: 38px; border-radius: 11px; position: relative; flex: none;
+    background: radial-gradient(circle at 32% 30%, #ffd9a0 0%, #ff7a45 26%, #ff3b2d 48%, #7c1020 78%, #2a0710 100%);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 24px -8px rgba(255, 59, 45, 0.55);
+  }
+  .mark::after {
+    content: ""; position: absolute; inset: 8px; border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.62); border-left-color: transparent; border-bottom-color: rgba(255, 255, 255, 0.22);
+    transform: rotate(-30deg);
+  }
+  h1 { font-size: 22px; font-weight: 640; letter-spacing: -0.02em; margin: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; margin: 1px 0 0; }
+  .tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tag {
+    font: 600 10.5px/1 var(--mono); letter-spacing: 0.04em; text-transform: uppercase;
+    color: #c8c4be; border: 1px solid var(--line-2); background: #0e0e13; padding: 6px 8px; border-radius: 7px;
+  }
+  .tag.warm { color: var(--amber); border-color: #4a331b; background: #1a130d; }
+
+  .stage {
+    position: relative; border-radius: 18px; overflow: hidden; background: #08080b;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 28px 70px -30px #000, inset 0 0 0 1px #000;
+  }
+  .stage canvas { display: block; width: 100%; aspect-ratio: 16 / 7.2; max-height: 58svh; touch-action: none; cursor: crosshair; background: #08080b; }
+  .stats { position: absolute; top: 14px; left: 14px; display: flex; gap: 6px; flex-wrap: wrap; pointer-events: none; }
+  .stat {
+    display: flex; flex-direction: column; gap: 2px; padding: 7px 11px 8px; min-width: 78px;
+    border-radius: 10px; background: rgba(8, 8, 11, 0.62); border: 1px solid rgba(255, 255, 255, 0.08);
+    backdrop-filter: blur(12px) saturate(140%); -webkit-backdrop-filter: blur(12px) saturate(140%);
+  }
+  .stat span { font: 600 9.5px/1 var(--sans); letter-spacing: 0.09em; text-transform: uppercase; color: #a39f99; }
+  .stat strong { font: 600 15px/1.15 var(--mono); font-variant-numeric: tabular-nums; color: #fff; }
+  .hint {
+    position: absolute; right: 12px; bottom: 11px; font-size: 11.5px; color: #aaa6a0; pointer-events: none;
+    background: rgba(8, 8, 11, 0.55); border: 1px solid rgba(255, 255, 255, 0.06); border-radius: 8px; padding: 5px 9px;
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  }
+  .hint kbd { font: 600 10px var(--mono); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 4px; padding: 1px 5px; color: #d6d2cc; background: rgba(255, 255, 255, 0.05); }
+  .paused-badge {
+    position: absolute; top: 14px; right: 14px; font: 700 10.5px/1 var(--mono); letter-spacing: 0.1em;
+    color: #1a1206; background: var(--amber); padding: 7px 9px; border-radius: 7px; box-shadow: 0 6px 20px -6px rgba(255, 180, 84, 0.5);
+  }
+
+  .panel { margin-top: 14px; background: linear-gradient(180deg, #111116, #0e0e12); border: 1px solid var(--line); border-radius: 16px; }
+  .controls { padding: 14px 16px; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 16px 20px; }
+  .group { display: flex; flex-direction: column; gap: 6px; }
+  .group.actions { flex-direction: row; align-items: center; gap: 8px; margin-left: auto; }
+  .label { font: 650 10px/1 var(--sans); letter-spacing: 0.1em; text-transform: uppercase; color: #8a867f; }
+
+  .seg { display: inline-flex; padding: 3px; gap: 2px; background: #08080b; border: 1px solid var(--line-2); border-radius: 10px; }
+  .seg button {
+    appearance: none; border: 1px solid transparent; background: transparent; color: #9d9a94;
+    font-size: 12.5px; font-weight: 550; line-height: 1; padding: 8px 12px; border-radius: 7px; cursor: pointer;
+    display: inline-flex; align-items: baseline; gap: 5px; transition: color 0.15s, background 0.15s;
+  }
+  .seg button em { font-style: normal; font: 600 9.5px/1 var(--mono); color: #77746f; letter-spacing: 0.02em; }
+  .seg button:hover { color: #e9e5df; }
+  .seg button.on { background: #1f1f27; color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 1px 3px rgba(0, 0, 0, 0.5); }
+  .seg button.on em { color: var(--crimson); }
+  #engine-seg button[data-engine="js"].on em { color: var(--amber); }
+
+  .btn {
+    appearance: none; font-size: 12.5px; font-weight: 600; line-height: 1; padding: 10px 13px; border-radius: 9px;
+    border: 1px solid var(--line-2); background: #15151b; color: #e6e2dc; cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.05s;
+  }
+  .btn:hover { background: #1b1b22; border-color: #363642; }
+  .btn:active { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.55; cursor: progress; }
+  .btn-primary {
+    border-color: #ff6a56; color: #fff;
+    background: linear-gradient(180deg, #ff5c47, #e63c2c);
+    box-shadow: 0 8px 22px -10px rgba(255, 77, 61, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+  }
+  .btn-primary:hover { background: linear-gradient(180deg, #ff6b57, #ee4634); border-color: #ff8a78; }
+
+  .bench { padding: 14px 16px 13px; }
+  .bench-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .bench-head > div { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; }
+  .bench-note { color: var(--muted); font-size: 12px; }
+  .bench-verdict {
+    font-size: 12px; font-weight: 650; color: #1a1206;
+    background: linear-gradient(180deg, #ffc26e, #ffa940); padding: 5px 10px; border-radius: 999px;
+    box-shadow: 0 6px 18px -8px rgba(255, 180, 84, 0.6);
+  }
+  .bench-verdict:empty { display: none; }
+  .bench-row { display: grid; grid-template-columns: 172px 1fr 220px; align-items: center; gap: 14px; padding: 7px 0; }
+  .bench-name { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+  .bench-name small { color: var(--muted); font: 500 11px var(--mono); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .dot.blood { background: var(--crimson); box-shadow: 0 0 10px rgba(255, 77, 61, 0.8); }
+  .dot.js { background: #8d8a85; }
+  .bench-bar { height: 8px; border-radius: 999px; background: #1a1a21; overflow: hidden; }
+  .bench-fill { display: block; height: 100%; border-radius: 999px; width: 0%; transition: width 0.5s cubic-bezier(0.2, 0.7, 0.2, 1); }
+  .bench-fill.blood { background: linear-gradient(90deg, #b3261c, #ff6a3d 60%, #ffb454); }
+  .bench-fill.js { background: linear-gradient(90deg, #3a3a44, #8d8a85); }
+  .bench-nums { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; font: 600 13px/1.2 var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .bench-nums span { color: var(--muted); font-weight: 500; font-size: 11.5px; }
+  .bench-foot { margin: 9px 0 0; color: #77746f; font-size: 11.5px; }
+
+  .foot { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: #77746f; font-size: 11.5px; padding: 14px 4px 0; }
+  .hint.error { color: #ff9d94; }
+
+  @media (max-width: 780px) {
+    .page { width: min(1120px, 100% - 24px); padding-top: 18px; }
+    .stage canvas { aspect-ratio: 4 / 3; }
+    .group.actions { margin-left: 0; }
+    .bench-row { grid-template-columns: 1fr; gap: 5px; }
+    .bench-nums { justify-content: flex-start; }
+    .hint { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <div class="brand">
+      <div class="mark" aria-hidden="true"></div>
+      <div>
+        <h1>Akış Laboratuvarı</h1>
+        <p class="sub">Blood Wasm SIMD parçacık akış alanı — tarayıcıda</p>
+      </div>
+    </div>
+    <div class="tags" aria-hidden="true">
+      <span class="tag">wasm32</span>
+      <span class="tag">SIMD128</span>
+      <span class="tag warm">WebGL2</span>
+    </div>
+  </header>
+
+  <section class="stage" aria-label="Simülasyon tuvali">
+    <canvas id="gl" aria-label="Parçacık akış alanı. Fareyle alanı büker."></canvas>
+    <div class="stats" aria-live="off">
+      <div class="stat"><span>FPS</span><strong id="stat-fps">—</strong></div>
+      <div class="stat"><span>Simülasyon</span><strong id="stat-sim">—</strong></div>
+      <div class="stat"><span>Çizim</span><strong id="stat-draw">—</strong></div>
+      <div class="stat"><span>Parçacık</span><strong id="stat-count">—</strong></div>
+    </div>
+    <div class="hint" id="hint">Fareyle alanı bük · <kbd>Boşluk</kbd> duraklat</div>
+    <div class="paused-badge" id="paused-badge" hidden>DURAKLATILDI</div>
+  </section>
+
+  <section class="panel controls" aria-label="Kontroller">
+    <div class="group">
+      <span class="label" id="engine-label">Motor</span>
+      <div class="seg" id="engine-seg" role="group" aria-labelledby="engine-label">
+        <button type="button" data-engine="blood" class="on" aria-pressed="true">Blood <em>Wasm SIMD</em></button>
+        <button type="button" data-engine="js" aria-pressed="false">JavaScript <em>taban</em></button>
+      </div>
+    </div>
+    <div class="group">
+      <span class="label" id="count-label">Parçacık</span>
+      <div class="seg" id="count-seg" role="group" aria-labelledby="count-label">
+        <button type="button" data-count="25000" aria-pressed="false">25k</button>
+        <button type="button" data-count="50000" aria-pressed="false">50k</button>
+        <button type="button" data-count="100000" class="on" aria-pressed="true">100k</button>
+        <button type="button" data-count="200000" aria-pressed="false">200k</button>
+        <button type="button" data-count="300000" aria-pressed="false">300k</button>
+      </div>
+    </div>
+    <div class="group actions">
+      <button type="button" id="btn-pause" class="btn">Duraklat</button>
+      <button type="button" id="btn-reset" class="btn">Sıfırla</button>
+      <button type="button" id="btn-bench" class="btn btn-primary">Benchmark</button>
+    </div>
+  </section>
+
+  <section class="panel bench" id="bench" hidden aria-label="Benchmark sonucu">
+    <div class="bench-head">
+      <div>
+        <span class="label">Benchmark</span>
+        <span class="bench-note" id="bench-note"></span>
+      </div>
+      <span class="bench-verdict" id="bench-verdict"></span>
+    </div>
+    <div class="bench-row">
+      <div class="bench-name"><span class="dot blood"></span>Blood <small>Wasm SIMD</small></div>
+      <div class="bench-bar"><span class="bench-fill blood" id="bar-blood"></span></div>
+      <div class="bench-nums"><strong id="ms-blood">—</strong><span id="rate-blood"></span></div>
+    </div>
+    <div class="bench-row">
+      <div class="bench-name"><span class="dot js"></span>JavaScript <small>taban</small></div>
+      <div class="bench-bar"><span class="bench-fill js" id="bar-js"></span></div>
+      <div class="bench-nums"><strong id="ms-js">—</strong><span id="rate-js"></span></div>
+    </div>
+    <p class="bench-foot">Aynı başlangıç durumu, aynı adımlar; yalnızca simülasyon süresi ölçülür (çizim ve buffer yükleme hariç). Uzun bar = daha hızlı.</p>
+  </section>
+
+  <footer class="foot">
+    <span id="foot-info">Blood 0.0.20 · sim.wasm yükleniyor…</span>
+    <span>Simülasyon Blood Wasm’da; JavaScript yalnızca WebGL2 ve arayüz katmanı.</span>
+  </footer>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

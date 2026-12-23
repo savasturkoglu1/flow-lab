@@ -11,6 +11,16 @@ Yoğun hesaplama gerektiren bir parçacık akış alanı simülatörü. Simülas
 - **Ölçüm:** canlı FPS, simülasyon ms, çizim ms; `Benchmark` 12 ısınma + 120 adım koşup iki motoru karşılaştırır (çizim hariç).
 - Kontroller: motor seçimi, 25k–300k parçacık, duraklat (Boşluk), sıfırla, benchmark. `prefers`/mobil için duyarlı yerleşim.
 
+## Yayın
+
+Canlı site (GitHub Pages, `gh-pages` dalı `dist/` içeriğini kökte servis eder):
+
+**https://savasturkoglu1.github.io/flow-lab/**
+
+Kaynak depo: https://github.com/savasturkoglu1/flow-lab
+
+Güncelleme: `sh build.sh` sonrası `dist/` içeriğini `gh-pages` dalına it; GitHub Pages birkaç dakikada yayına alır.
+
 ## Çalıştırma
 
 ```sh
